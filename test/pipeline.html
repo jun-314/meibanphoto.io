@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>処理テスト</title>
+<script src="../vendor/tesseract/tesseract.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; background: #111; color: #eee; margin: 12px; }
+  canvas, img { max-width: 100%; border: 1px solid #333; display: block; margin: 6px 0; }
+  pre { white-space: pre-wrap; background: #1b1b1b; padding: 8px; font-size: 13px; }
+  button { font-size: 16px; padding: 8px 14px; margin: 4px; }
+</style>
+</head>
+<body>
+<h3>合成銘板による処理テスト</h3>
+<div>
+  <button data-case="vcb">VCB</button>
+  <button data-case="tr">変圧器（反射あり）</button>
+  <button data-case="dark">暗い・小さい</button>
+</div>
+<canvas id="src" width="1920" height="1080"></canvas>
+<pre id="log"></pre>
+<img id="photo" alt="">
+<script type="module">
+import { detector } from "../js/detector.js";
+import { finishAndRecognize } from "../js/pipeline.js";
+import { initOCR } from "../js/ocr.js";
+
+const log = (s) => { document.getElementById("log").textContent += s + "\n"; };
+window.__log = log;
+
+const PLATES = {
+  vcb: ["高圧真空遮断器", "形式 VF-8D  製造番号 A1B2-345", "定格電圧 7.2kV  定格電流 600A", "定格遮断電流 12.5kA  操作電圧 DC100V", "規格 JEC-2300  製造年月 2015年3月", "三菱電機株式会社"],
+  tr: ["三相油入変圧器", "型式 TR-300A  製造番号 123456", "定格容量 300kVA 3相 50Hz", "一次電圧 6600V  二次電圧 210V", "インピーダンス電圧 4.2%  結線 Δ-Y", "油量 250L 総質量 1250kg  JIS C 4304", "製造年月 2015年3月  東芝株式会社"],
+};
+
+/** 合成フレーム：背景＋傾いた銘板＋ノイズ（＋反射） */
+function drawFrame(ctx, lines, { jitter = 0, glare = false, dark = false, scale = 1 }) {
+  const W = 1920, H = 1080;
+  const bg = ctx.createLinearGradient(0, 0, W, H);
+  bg.addColorStop(0, "#5d6a5f"); bg.addColorStop(1, "#46514a");
+  ctx.fillStyle = bg; ctx.fillRect(0, 0, W, H);
+  ctx.save();
+  ctx.translate(W / 2 + jitter * (Math.random() - 0.5), H / 2 + jitter * (Math.random() - 0.5));
+  ctx.rotate(-0.05);
+  ctx.transform(1, 0.03, -0.04, 1, 0, 0);
+  ctx.scale(scale, scale);
+  const pw = 1100, ph = 760;
+  const g = ctx.createLinearGradient(-pw / 2, -ph / 2, pw / 2, ph / 2);
+  g.addColorStop(0, "#d9dcdf"); g.addColorStop(0.5, "#c3c7cb"); g.addColorStop(1, "#d0d3d6");
+  ctx.fillStyle = g;
+  ctx.fillRect(-pw / 2, -ph / 2, pw, ph);
+  ctx.strokeStyle = "#333"; ctx.lineWidth = 4; ctx.strokeRect(-pw / 2 + 18, -ph / 2 + 18, pw - 36, ph - 36);
+  ctx.fillStyle = "#1a1a1a";
+  ctx.textBaseline = "top";
+  lines.forEach((t, i) => {
+    ctx.font = (i === 0 ? "bold 62px" : "50px") + " 'Yu Gothic', 'Meiryo', sans-serif";
+    ctx.fillText(t, -pw / 2 + 60, -ph / 2 + 50 + i * 98);
+  });
+  if (glare) {
+    const r = ctx.createRadialGradient(120, -40, 10, 120, -40, 160);
+    r.addColorStop(0, "rgba(255,255,255,1)"); r.addColorStop(0.6, "rgba(255,255,255,0.95)"); r.addColorStop(1, "rgba(255,255,255,0)");
+    ctx.fillStyle = r; ctx.fillRect(-80, -240, 400, 400);
+  }
+  ctx.restore();
+  const id = ctx.getImageData(0, 0, W, H);
+  const d = id.data;
+  for (let i = 0; i < d.length; i += 4) {
+    const n = (Math.random() - 0.5) * 36;
+    for (let k = 0; k < 3; k++) d[i + k] = (dark ? d[i + k] * 0.35 : d[i + k]) + n;
+  }
+  ctx.putImageData(id, 0, 0);
+}
+
+async function run(kind) {
+  document.getElementById("log").textContent = "";
+  const cv = document.getElementById("src");
+  const ctx = cv.getContext("2d", { willReadFrequently: true });
+  const lines = PLATES[kind === "dark" ? "vcb" : kind];
+  const opts = { jitter: 6, glare: false, dark: kind === "dark", scale: kind === "dark" ? 0.55 : 1 };
+  const t0 = performance.now();
+  await detector.init();
+  log(`OpenCV: ${(performance.now() - t0).toFixed(0)}ms features=${JSON.stringify(detector.features)}`);
+  const t00 = performance.now();
+  await initOCR();
+  log(`OCR init: ${(performance.now() - t00).toFixed(0)}ms`);
+
+  // プレビュー解析
+  drawFrame(ctx, lines, opts);
+  for (let i = 0; i < 2; i++) {
+    const small = await createImageBitmap(cv, { resizeWidth: 720, resizeHeight: 405 });
+    const a = await detector.analyze(small);
+    log("analyze: " + JSON.stringify(a, (k, v) => (typeof v === "number" ? Math.round(v * 1000) / 1000 : v)));
+    window.__lastAnalysis = a;
+  }
+
+  // 連写（反射ありのケースは前半をライトあり＋反射とする）
+  await detector.burstStart({ previewQuad: window.__lastAnalysis.quad, saveOriginal: true });
+  for (let i = 0; i < 6; i++) {
+    drawFrame(ctx, lines, { ...opts, glare: kind === "tr" && i < 4 });
+    await detector.burstFrame(await createImageBitmap(cv), kind === "tr" && i < 4);
+  }
+  const t1 = performance.now();
+  const out = await finishAndRecognize({ lastAnalysis: window.__lastAnalysis, onStage: (s, d, t) => log(`stage ${s} ${d ?? ""}/${t ?? ""} +${(performance.now() - t1).toFixed(0)}ms`) });
+  log(`total ${(performance.now() - t1).toFixed(0)}ms status=${out.status} reason=${out.reason}`);
+  log("metrics: " + JSON.stringify(out.record.metrics));
+  log("type: " + out.record.typeId + "  missing: " + out.record.missing.join(","));
+  for (const [k, f] of Object.entries(out.record.fields)) log(`  ${k}: ${f.value}  conf=${f.conf} low=${f.low} src=${f.src} bbox=${f.bbox ? f.bbox.map((v) => v.toFixed(2)).join(",") : "-"}`);
+  log("---- full ----\n" + out.record.fullText);
+  document.getElementById("photo").src = URL.createObjectURL(out.blobs.photo);
+  out.ocrImages.forEach((o, i) => {
+    let img = document.getElementById("ocr" + i);
+    if (!img) { img = document.createElement("img"); img.id = "ocr" + i; document.body.appendChild(img); }
+    img.src = URL.createObjectURL(o.blob);
+  });
+  window.__out = out;
+}
+document.querySelectorAll("[data-case]").forEach((b) => b.addEventListener("click", () => run(b.dataset.case).catch((e) => log("ERROR " + e.stack))));
+window.__run = (k) => run(k).catch((e) => log("ERROR " + e.stack));
+</script>
+</body>
+</html>

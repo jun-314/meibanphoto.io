@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#101317">
+<meta name="description" content="高圧機器の銘板を自動撮影し、写真保存と文字起こしを行うアプリ">
+<title>銘板撮影</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/app.css">
+<script src="vendor/tesseract/tesseract.min.js" defer></script>
+<script type="module" src="js/app.js"></script>
+</head>
+<body>
+<div id="app">
+
+  <!-- ===== ホーム ===== -->
+  <section id="scr-home" class="screen active" data-nav="home">
+    <header class="bar"><h1 class="brand"><span class="brand-mark" aria-hidden="true"></span>銘板撮影</h1></header>
+    <div class="scroll pad">
+      <div id="prep-card" class="card">
+        <div class="card-head">
+          <h2>オフライン準備</h2>
+          <span id="prep-badge" class="badge">確認中</span>
+        </div>
+        <p id="prep-text" class="muted">文字認識データなどを端末に保存します。</p>
+        <div id="prep-progress" class="progress" hidden><div class="progress-bar"></div></div>
+        <p id="prep-detail" class="small muted"></p>
+        <button id="btn-prep" class="btn btn-secondary btn-block" hidden>準備する（約27MB・Wi-Fi推奨）</button>
+      </div>
+
+      <label class="field">
+        <span class="field-label">現場名（任意）</span>
+        <input id="in-site" type="text" inputmode="text" autocomplete="off" placeholder="例：○○ビル 電気室">
+      </label>
+
+      <button id="btn-start" class="btn btn-primary btn-huge" disabled>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>
+        撮影開始
+      </button>
+
+      <label class="btn btn-ghost btn-block" id="lbl-file">
+        写真から読み込む
+        <input id="in-file" type="file" accept="image/*" hidden>
+      </label>
+
+      <ul class="tips small muted">
+        <li>銘板全体が枠に入り、条件がそろうと自動で撮影します。</li>
+        <li>暗い場所ではライトが自動で点きます。</li>
+        <li>充電部には近づかず、ズームを使ってください。</li>
+      </ul>
+    </div>
+  </section>
+
+  <!-- ===== カメラ ===== -->
+  <section id="scr-camera" class="screen camera" data-nav="none">
+    <div id="cam-view" class="cam-view">
+      <video id="cam-video" playsinline muted></video>
+      <canvas id="cam-overlay"></canvas>
+    </div>
+    <div class="cam-top">
+      <button id="btn-cam-back" class="icon-btn" aria-label="戻る">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div id="cam-msg" class="cam-msg">カメラを起動しています…</div>
+    </div>
+    <div id="cam-conds" class="cam-conds"></div>
+    <div class="cam-safety">⚠ 充電部との離隔を確保</div>
+    <div id="cam-timeout" class="cam-timeout" hidden></div>
+    <div id="cam-fail" class="cam-fail" hidden></div>
+    <div class="cam-zoom">
+      <button id="btn-zoom-in" class="icon-btn" aria-label="ズームイン">＋</button>
+      <span id="zoom-val">1.0×</span>
+      <button id="btn-zoom-out" class="icon-btn" aria-label="ズームアウト">－</button>
+    </div>
+    <div class="cam-bottom">
+      <button id="btn-torch" class="cam-side">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 2h8l-1 6H9zM9 8h6v3l-2 3v8h-2v-8l-2-3z" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linejoin="round"/></svg>
+        <span id="torch-label">ライト<br>自動</span>
+      </button>
+      <button id="btn-shutter" class="shutter" aria-label="シャッター">
+        <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="46" class="sh-ring"/><circle id="sh-prog" cx="50" cy="50" r="46" class="sh-prog"/><circle cx="50" cy="50" r="36" class="sh-core"/></svg>
+      </button>
+      <div id="cam-res" class="cam-side small"></div>
+    </div>
+  </section>
+
+  <!-- ===== 結果 ===== -->
+  <section id="scr-result" class="screen" data-nav="none">
+    <header class="bar">
+      <button id="btn-res-back" class="icon-btn" aria-label="戻る">
+        <svg viewBox="0 0 24 24"><path d="M15 5l-7 7 7 7" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      </button>
+      <div class="bar-title">
+        <div id="res-title" class="ellipsis">結果</div>
+        <div id="res-sub" class="small muted ellipsis"></div>
+      </div>
+      <span id="res-status" class="badge"></span>
+    </header>
+    <div class="tabs" role="tablist">
+      <button class="tab active" data-tab="photo" role="tab">写真</button>
+      <button class="tab" data-tab="text" role="tab">文字</button>
+    </div>
+
+    <div id="tab-photo" class="tab-body active">
+      <div id="viewer" class="viewer">
+        <div class="vw-stage"><img alt="銘板の写真"><div class="vw-hl" hidden></div></div>
+      </div>
+      <div class="row gap pad-x">
+        <div class="seg" id="seg-img">
+          <button class="active" data-img="photo">補正・合成</button>
+          <button data-img="orig">元画像</button>
+        </div>
+      </div>
+      <div class="row gap pad-x pad-b">
+        <button id="btn-save-photo" class="btn btn-secondary grow">写真に保存</button>
+        <button id="btn-share-photo" class="btn btn-secondary grow">共有</button>
+      </div>
+    </div>
+
+    <div id="tab-text" class="tab-body scroll">
+      <div class="pad">
+        <div id="res-missing" class="notice" hidden></div>
+        <div class="grid2">
+          <label class="field"><span class="field-label">現場名</span><input id="res-site" type="text"></label>
+          <label class="field"><span class="field-label">機器名</span><input id="res-name" type="text"></label>
+        </div>
+        <div id="res-fields"></div>
+        <div class="section-head">
+          <h3>全文</h3>
+          <button id="btn-edit-full" class="btn btn-small btn-ghost">編集</button>
+        </div>
+        <pre id="res-full" class="fulltext"></pre>
+        <textarea id="res-full-edit" class="fulltext-edit" hidden></textarea>
+        <p class="small muted legend"><span class="low">色付き</span>の文字は認識の信頼度が低いものです。項目名をタップすると写真の該当位置を表示します。</p>
+        <div class="row gap wrap">
+          <button id="btn-copy-fields" class="btn btn-secondary grow">項目をコピー</button>
+          <button id="btn-copy-full" class="btn btn-secondary grow">全文をコピー</button>
+        </div>
+        <div class="row gap wrap">
+          <button id="btn-save-txt" class="btn btn-secondary grow">テキスト(.txt)保存</button>
+          <button id="btn-share-txt" class="btn btn-secondary grow">テキスト共有</button>
+        </div>
+      </div>
+    </div>
+    <div class="res-foot">
+      <button id="btn-next" class="btn btn-primary btn-block btn-tall">次を撮影</button>
+    </div>
+  </section>
+
+  <!-- ===== 履歴 ===== -->
+  <section id="scr-history" class="screen" data-nav="history">
+    <header class="bar"><h1>履歴</h1><span id="hist-count" class="small muted"></span></header>
+    <div class="pad-x pad-t">
+      <input id="hist-q" type="search" class="search" placeholder="検索（機器名・型式・製造番号・現場名・全文）">
+    </div>
+    <div class="scroll">
+      <ul id="hist-list" class="hist-list"></ul>
+      <p id="hist-empty" class="muted center pad" hidden>まだ記録がありません</p>
+      <div class="pad">
+        <div class="card">
+          <h3>古い履歴の一括削除</h3>
+          <p id="storage-info" class="small muted"></p>
+          <div class="row gap">
+            <select id="sel-purge" class="grow">
+              <option value="30">30日より前</option>
+              <option value="90" selected>90日より前</option>
+              <option value="180">180日より前</option>
+              <option value="365">1年より前</option>
+              <option value="0">すべて</option>
+            </select>
+            <button id="btn-purge" class="btn btn-danger">削除</button>
+          </div>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ===== 設定 ===== -->
+  <section id="scr-settings" class="screen" data-nav="settings">
+    <header class="bar"><h1>設定</h1></header>
+    <div class="scroll pad">
+      <div class="card">
+        <h3>音・バイブ</h3>
+        <label class="field">
+          <span class="field-label">音量 <b id="vol-val"></b></span>
+          <input id="set-volume" type="range" min="0" max="100" step="10">
+        </label>
+        <label class="switch"><input id="set-vibrate" type="checkbox"><span>バイブ</span></label>
+        <div class="row gap wrap">
+          <button class="btn btn-small btn-ghost grow" data-test-sound="success">成功音</button>
+          <button class="btn btn-small btn-ghost grow" data-test-sound="caution">注意音</button>
+          <button class="btn btn-small btn-ghost grow" data-test-sound="fail">失敗音</button>
+        </div>
+      </div>
+      <div class="card">
+        <h3>撮影</h3>
+        <label class="field">
+          <span class="field-label">合成枚数 <b id="frames-val"></b></span>
+          <input id="set-frames" type="range" min="5" max="8" step="1">
+        </label>
+        <label class="switch"><input id="set-autodl" type="checkbox"><span>撮影ごとに写真を自動ダウンロード</span></label>
+        <label class="switch"><input id="set-orig" type="checkbox"><span>元画像（連写の最良1枚）も保存</span></label>
+      </div>
+      <div class="card">
+        <h3>データ</h3>
+        <p id="set-storage" class="small muted"></p>
+        <button id="btn-persist" class="btn btn-small btn-ghost">保存領域を消されにくくする</button>
+        <button id="btn-reprep" class="btn btn-small btn-ghost">認識データを再取得</button>
+      </div>
+      <p class="small muted center">銘板撮影 v0.3 ／ 端末内で処理し、外部に送信しません</p>
+    </div>
+  </section>
+
+  <nav id="tabbar" class="tabbar">
+    <button data-go="home" class="active">
+      <svg viewBox="0 0 24 24"><path d="M4 8h3l2-3h6l2 3h3v11H4z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="13" r="3.5" fill="none" stroke="currentColor" stroke-width="2"/></svg>撮影
+    </button>
+    <button data-go="history">
+      <svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM8 9h8M8 12h8M8 15h5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>履歴
+    </button>
+    <button data-go="settings">
+      <svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="3" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3M4.9 4.9l2.1 2.1M17 17l2.1 2.1M4.9 19.1L7 17M17 7l2.1-2.1" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>設定
+    </button>
+  </nav>
+
+  <div id="busy" class="busy" hidden>
+    <div class="busy-box">
+      <div class="spinner"></div>
+      <div id="busy-text" class="busy-text">処理中…</div>
+      <div class="progress"><div id="busy-bar" class="progress-bar"></div></div>
+      <div id="busy-sub" class="small muted"></div>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" hidden></div>
+
+  <dialog id="dlg" class="dlg">
+    <form method="dialog">
+      <p id="dlg-text"></p>
+      <div class="row gap">
+        <button value="cancel" class="btn btn-ghost grow">やめる</button>
+        <button value="ok" class="btn btn-danger grow" id="dlg-ok">削除する</button>
+      </div>
+    </form>
+  </dialog>
+</div>
+</body>
+</html>
